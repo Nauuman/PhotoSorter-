@@ -1,0 +1,5 @@
+# Vendored in vendor/ and installed offline by setup.sh (pip --no-index).
+# Pure-Python perceptual hashing lives in scripts/common.py, so there is no
+# numpy/scipy/imagehash dependency and nothing is fetched from the internet.
+pillow==11.3.0
+pillow-heif==1.1.0
