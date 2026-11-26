@@ -81,9 +81,18 @@ Want a look without your own photos? Run `./start.sh --demo`.
 
 ## Running it by hand
 
+macOS / Linux (bash):
+
 ```bash
 ./setup.sh          # once: installs Pillow OFFLINE from vendor/ into .venv/
 ./start.sh          # opens http://127.0.0.1:8765
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1   # once, offline from vendor\
+powershell -ExecutionPolicy Bypass -File .\start.ps1   # opens http://127.0.0.1:8765
 ```
 
 Every step is also a script in `scripts/` (`scan.py`, `dupes.py`, `label_claude.py`, `apply.py`). Agents read `CLAUDE.md` (or `AGENTS.md`) for the full playbook. Needs Python 3.11-3.13 (wheels for Windows/macOS/Linux are vendored), and ffmpeg for video previews (`brew install ffmpeg`).
