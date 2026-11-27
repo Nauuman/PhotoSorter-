@@ -26,14 +26,16 @@ VID = {".mov", ".mp4", ".m4v", ".3gp", ".avi", ".mkv", ".webm"}
 def load(path, default=None):
     if not os.path.exists(path):
         return default
-    with open(path) as f:
+    # Always UTF-8: categories.json and Google Takeout sidecars contain emoji and
+    # non-ASCII text. Without this, Windows uses cp1252 and raises UnicodeDecodeError.
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
 def save(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(obj, f, indent=1)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=1, ensure_ascii=False)
 
 
 def categories():

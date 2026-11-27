@@ -63,7 +63,7 @@ def copy(src, dst):
 os.makedirs(dest, exist_ok=True)
 old = os.path.join(dest, "sorted.csv")
 if os.path.exists(old):  # rebuilding: remove only the copies this tool made last time
-    with open(old) as f:
+    with open(old, encoding="utf-8") as f:
         for row in csv.DictReader(f):
             p = os.path.join(dest, row["file"])
             if os.path.isfile(p):
@@ -71,8 +71,8 @@ if os.path.exists(old):  # rebuilding: remove only the copies this tool made las
     for d, subdirs, files in os.walk(dest, topdown=False):
         if d != dest and not os.listdir(d):
             os.rmdir(d)
-with open(os.path.join(dest, "sorted.csv"), "w", newline="") as fc, \
-     open(os.path.join(dest, "duplicates.csv"), "w", newline="") as fd:
+with open(os.path.join(dest, "sorted.csv"), "w", newline="", encoding="utf-8") as fc, \
+     open(os.path.join(dest, "duplicates.csv"), "w", newline="", encoding="utf-8") as fd:
     wc, wd = csv.writer(fc), csv.writer(fd)
     wc.writerow(["file", "folder", "original_path"])
     wd.writerow(["duplicate", "kept_copy", "type", "duplicate_path", "kept_path"])

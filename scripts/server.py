@@ -84,12 +84,25 @@ def stream(cmd):
 
 
 def start_job(step, phases, body):
-    if job["running"]:
+    worker = job.get("thread")
+    if job["running"] and worker is not None and worker.is_alive():
         raise RuntimeError("Something is already running. Wait for it to finish.")
+    # A previous job that crashed (e.g. an exception in its thread) can leave
+    # running=True with a dead thread; don't let that block new runs forever.
     now = time.time()
     job.update(step=step, running=True, log=[f"$ {step}"], code=None, phase=None, phases=phases, done=0, total=0,
                started=now, phase_started=now, timings={})
-    threading.Thread(target=body, daemon=True).start()
+
+    def guarded():
+        try:
+            body()
+        except Exception as e:
+            job["log"].append(f"Stopped: {e}")
+            job.update(running=False, code=1)
+
+    t = threading.Thread(target=guarded, daemon=True)
+    job["thread"] = t
+    t.start()
 
 
 def run_phase(name, cmd):
