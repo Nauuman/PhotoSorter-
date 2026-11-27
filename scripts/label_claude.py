@@ -41,7 +41,13 @@ if not claude:
 sheet_dir = os.path.join(WORK, "sheets")
 if not glob.glob(os.path.join(sheet_dir, "sheet_*.jpg")):
     subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "sheets.py")], check=True)
-sheets = sorted(glob.glob(os.path.join(sheet_dir, "sheet_*.jpg")))
+# Sort by the sheet NUMBER, not the filename text: a plain string sort puts
+# sheet_100 before sheet_99, scrambling which ids land in each batch for any
+# library over ~3000 files (100+ sheets). This is what made high-numbered
+# batches fail — the labels came back correct but were checked against the
+# wrong ids. ids_in() below relies on this order.
+sheets = sorted(glob.glob(os.path.join(sheet_dir, "sheet_*.jpg")),
+                key=lambda p: int(re.search(r"sheet_(\d+)", p).group(1)))
 inv = load(os.path.join(DATA, "inventory.json"))
 cats = categories()
 os.makedirs(LABELS, exist_ok=True)
@@ -58,10 +64,19 @@ def ids_in(batch):
     return [str(r["id"]) for r in inv[first:last]]
 
 
+# Every id already labelled in a previous run (across all batch files). A label
+# saved earlier is always correct (the model saw that image), so a batch whose
+# ids are all already covered is skipped. This resumes after a stopped run and
+# only re-labels the files that are still missing.
+already = set()
+for _f in glob.glob(os.path.join(LABELS, "*.json")):
+    already |= set(load(_f, {}))
+
+
 def run(n, batch):
     out = os.path.join(LABELS, f"claude_{n:02d}.json")
     want = ids_in(batch)
-    if os.path.exists(out) and set(want) <= set(load(out, {})):
+    if set(want) <= already:  # every file in this batch is already labelled
         return n, len(want), 0.0, "cached"
     prompt = (
         "You sort a camera roll into folders. These are the folders, as key (kind): what goes in it\n"
