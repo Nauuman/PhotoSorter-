@@ -15,8 +15,24 @@ sys.path.insert(0, os.path.dirname(__file__))
 from common import DATA, LABELS, WORK, categories, load, save
 
 SHEETS_PER_BATCH = 3
-WORKERS = int(os.environ.get("CLAUDE_WORKERS", 4))
+# 2 at a time by default: a whole camera roll is dozens of batches, and firing
+# 4 Claude calls at once makes a normal plan rate-limit. Raise with CLAUDE_WORKERS.
+WORKERS = int(os.environ.get("CLAUDE_WORKERS", 2))
 MODEL = os.environ.get("CLAUDE_MODEL", "sonnet")
+
+
+def extract_json(text):
+    """Pull a {id: key} object out of Claude's reply, tolerant of code fences,
+    surrounding prose, and answers cut off mid-object (keep the complete pairs)."""
+    text = re.sub(r"```[a-z]*", "", text or "")
+    a, b = text.find("{"), text.rfind("}")
+    if a != -1 and b != -1 and b > a:
+        try:
+            return json.loads(text[a:b + 1])
+        except ValueError:
+            pass
+    # Salvage: grab every complete "id": "key" pair, even from a truncated reply.
+    return dict(re.findall(r'"(\d+)"\s*:\s*"([A-Za-z0-9_]+)"', text))
 
 claude = shutil.which("claude")
 if not claude:
@@ -55,7 +71,9 @@ def run(n, batch):
         "A tag with VIDEO is a video and must get a (video) folder. Every other tile is a photo and must get a "
         "(photo) folder. PNG usually means a screenshot. Give every id you see exactly one folder key from the list.\n\n"
         "Reply with only a JSON object mapping id to folder key, like {\"12\": \"food\", \"13\": \"selfies\"}. No other text.")
-    t0, why = time.time(), ""
+    want_set = set(want)
+    valid = {c["key"] for c in cats}
+    t0, why, best, cost = time.time(), "", {}, 0.0
     for attempt in range(4):  # Claude sometimes answers early (busy, rate limit): wait and ask again
         if attempt:
             time.sleep(8 * attempt)
@@ -71,40 +89,54 @@ def run(n, batch):
         except ValueError:
             res = {"result": r.stdout or r.stderr}
         text = str(res.get("result", ""))
-        m = re.search(r"\{[^{}]*\}", text, re.S)
-        try:
-            labels = {str(k): v for k, v in json.loads(m.group(0)).items() if str(k) in want} if m else {}
-        except ValueError:
-            labels = {}
-        if len(labels) >= 0.9 * len(want):
+        cost = res.get("total_cost_usd", 0) or 0
+        parsed = extract_json(text)
+        labels = {str(k): v for k, v in parsed.items() if str(k) in want_set and v in valid}
+        if len(labels) > len(best):
+            best = labels
+        if len(labels) >= 0.9 * len(want):  # a good, complete batch
             save(out, labels)
-            return n, len(labels), res.get("total_cost_usd", 0) or 0, f"{time.time() - t0:.0f}s" + (f", try {attempt + 1}" if attempt else "")
+            return n, len(labels), cost, f"{time.time() - t0:.0f}s" + (f", try {attempt + 1}" if attempt else "")
+        low = (text + " " + (r.stderr or "")).lower()
+        rate_limited = any(w in low for w in ("rate limit", "overloaded", "usage limit", "too many requests", "429"))
         why = " ".join(text.split())[:160] or (r.stderr or "").strip()[:160] or "empty answer"
         with open(os.path.join(WORK, f"claude_failed_{n:02d}.txt"), "w", encoding="utf-8") as f:  # keep the raw answer for debugging
             f.write(r.stdout or r.stderr or "")
-        print(f"  batch {n + 1}: try {attempt + 1} gave no usable labels ({why}), retrying", flush=True)
-    raise RuntimeError(f"batch {n + 1} failed after 4 tries: {why}")
+        print(f"  batch {n + 1}: try {attempt + 1} got {len(labels)}/{len(want)} labels ({why}), retrying", flush=True)
+        if rate_limited:
+            time.sleep(20 * (attempt + 1))  # back off harder when the plan is throttling
+    # Out of tries: keep whatever good labels we got. The rest of this batch's
+    # files simply go to the catch-all folder in apply.py. One flaky batch must
+    # never abandon the whole run.
+    if best:
+        save(out, best)
+    return n, len(best), cost, f"partial {len(best)}/{len(want)}"
 
 
 print(f"Claude is labelling {len(inv)} files in {len(batches)} batches ({WORKERS} at a time, model {MODEL})...", flush=True)
-t0, done, cost, failed = time.time(), 0, 0.0, []
+t0, done, cost, partial = time.time(), 0, 0.0, 0
 with ThreadPoolExecutor(WORKERS) as ex:
     futs = [ex.submit(run, n, b) for n, b in enumerate(batches)]
     for f in as_completed(futs):
         try:
             n, k, c, how = f.result()
+            if how.startswith("partial"):
+                partial += 1
             done += 1
             cost += c
             print(f"PROGRESS {done} {len(batches)}", flush=True)
             print(f"  batch {done}/{len(batches)} done: {k} files ({how})", flush=True)
-        except Exception as e:
-            failed.append(str(e))
-            print(f"  {e}", flush=True)
+        except Exception as e:  # unexpected crash in a batch: log it, keep going
+            done += 1
+            print(f"  batch error (skipped): {e}", flush=True)
 
 labelled = set()
 for f in glob.glob(os.path.join(LABELS, "*.json")):
     labelled |= set(load(f, {}))
 missing = len(inv) - len(labelled & {str(r["id"]) for r in inv})
-print(f"Done in {time.time() - t0:.0f}s: {len(inv) - missing} labelled, {missing} missing"
-      + (f", {len(failed)} batches failed (run again to retry)" if failed else ""), flush=True)
-sys.exit(1 if failed else 0)
+print(f"Done in {time.time() - t0:.0f}s: {len(inv) - missing} labelled, {missing} unlabelled"
+      + (f" ({partial} batches came back partial)" if partial else "")
+      + (". The unlabelled files go to the catch-all folder; run again to try them." if missing else ""), flush=True)
+# Always succeed: apply.py sends any unlabelled files to the catch-all folder so
+# the sort finishes. Re-running resumes and fills the gaps (finished batches cached).
+sys.exit(0)
